@@ -12,7 +12,7 @@ export function EsContrasena(validationOptions?: ValidationOptions) {
                 validate(value: any, args: ValidationArguments) {
                 if (typeof value !== 'string') return false;
                 // Regla: mínimo 8 caracteres, al menos una letra y un número
-                const regex = /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z\d@$!%*#?&]{8,}$/;
+                const regex = /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z\d@$!%*#?&_-]{8,}$/;
                 return regex.test(value);
                 },
 

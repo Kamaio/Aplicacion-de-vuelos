@@ -1,9 +1,8 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, Req } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Delete, Req, UseGuards } from '@nestjs/common';
 import { VuelosService } from './vuelos.service';
 import { CreateVueloDto } from './dto/create-vuelo.dto';
 import { UpdateVueloDto } from './dto/update-vuelo.dto';
 import { BusquedaParametrizadaDto } from './dto/busquedaParametrizada.dto';
-import { UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 
 @Controller('vuelos')
@@ -13,7 +12,7 @@ export class VuelosController {
   @UseGuards(AuthGuard('jwt'))
   @Post()
   create(@Body() createVueloDto: CreateVueloDto, @Req() req: any) {
-    return this.vuelosService.create(req.user.id_usuario , createVueloDto);
+    return this.vuelosService.create(req.user.id_usuario, createVueloDto);
   }
 
   @Get()

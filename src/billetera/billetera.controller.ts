@@ -2,7 +2,6 @@ import { Controller, Get, Post, Body, Patch, Param, Delete, Query} from '@nestjs
 import { BilleteraService } from './billetera.service';
 import { CreateBilleteraDto } from './dto/create-billetera.dto';
 import { CreateTarjetaDto } from './dto/create-tarjeta.dto';
-import { UpdateBilleteraDto } from './dto/update-billetera.dto';
 import { AuthGuard } from '@nestjs/passport';
 
 @Controller('billetera')

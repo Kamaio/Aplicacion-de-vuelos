@@ -7,6 +7,7 @@ import { Silla } from '../vuelos/entities/sillas.entity';
 import { Historial } from '../billetera/entities/historial.entity';
 import { Billetera } from '../billetera/entities/billetera.entity';
 import { Pasajero } from './entities/pasajero.entity';
+import { Vuelo } from '../vuelos/entities/vuelo.entity';
 
 @Injectable()
 export class CompraReservaService {
@@ -27,6 +28,32 @@ export class CompraReservaService {
     await queryRunner.startTransaction();
 
     try {
+      // 0. Validar que el vuelo exista, siga 'Programado' y no haya pasado su fecha/hora de salida
+      const vueloDestino = await queryRunner.manager.findOne(Vuelo, {
+        where: { id_vuelo: createCompraReservaDto.idVuelo },
+      });
+
+      if (!vueloDestino) {
+        throw new NotFoundException('El vuelo seleccionado no existe.');
+      }
+
+      const fechaSalidaStr = String(vueloDestino.fecha_vuelo || '').split('T')[0];
+      const horaSalidaStr = String(vueloDestino.hora_vuelo || '00:00').slice(0, 5);
+      const fechaHoraSalida = new Date(`${fechaSalidaStr}T${horaSalidaStr}:00`);
+
+      if (
+        vueloDestino.estado !== 'Programado' ||
+        (!isNaN(fechaHoraSalida.getTime()) && fechaHoraSalida <= new Date())
+      ) {
+        if (vueloDestino.estado === 'Programado') {
+          vueloDestino.estado = 'Realizado';
+          await queryRunner.manager.save(vueloDestino);
+        }
+        throw new BadRequestException(
+          'No es posible reservar o comprar tiquetes para un vuelo que ya fue realizado o cancelado.',
+        );
+      }
+
       // 1. Buscar dentro de la transacción si el usuario ya tiene un registro en este vuelo
       const reservaExistente = await queryRunner.manager.findOne(CompraReserva, {
         where: {
@@ -35,7 +62,7 @@ export class CompraReservaService {
         },
       });
 
-      // 🛑 CASO A: YA EXISTE UNA RESERVA/COMPRA
+      // CASO A: YA EXISTE UNA RESERVA/COMPRA
       if (reservaExistente) {
         if (
           reservaExistente.estado === 'Pagado' ||
@@ -72,21 +99,18 @@ export class CompraReservaService {
         }
       }
 
-      // 🟢 CASO B: NO EXISTE RESERVA (Creación desde cero)
+      // CASO B: NO EXISTE RESERVA (Creación desde cero)
       const cantidadPasajeros = createCompraReservaDto.pasajeros.length;
 
-      // Saber si el vuelo es Internacional (250 sillas -> límite 50) o Nacional (150 sillas -> límite 25)
       const totalSillasVuelo = await queryRunner.manager.count(Silla, {
         where: { id_vuelo: createCompraReservaDto.idVuelo },
       });
       const limitePrimeraClase = totalSillasVuelo > 150 ? 50 : 25;
 
-      // Verificar qué clase pidió el usuario ('PRIMERA_CLASE' vs 'ECONOMICA')
       const esPrimeraClase = createCompraReservaDto.clase
         ?.toUpperCase()
         .includes('PRIMERA');
 
-      // Buscar todas las sillas DISPONIBLES de este vuelo
       const todasLasDisponibles = await queryRunner.manager.find(Silla, {
         where: {
           id_vuelo: createCompraReservaDto.idVuelo,
@@ -94,20 +118,16 @@ export class CompraReservaService {
         },
       });
 
-      // Filtrar SOLO las sillas que pertenecen al rango numérico de la clase solicitada
       const sillasDisponibles = todasLasDisponibles.filter((silla) => {
         const numeroSilla = this.obtenerNumeroCorrelativoSilla(
           silla.numero_silla,
         );
         if (esPrimeraClase) {
-          // Del 1 al 25 (Nacional) o del 1 al 50 (Internacional)
           return numeroSilla >= 1 && numeroSilla <= limitePrimeraClase;
         }
-        // Del 26 al 150 (Nacional) o del 51 al 250 (Internacional)
         return numeroSilla > limitePrimeraClase;
       });
 
-      // Validar que existan suficientes sillas disponibles en esa clase
       if (sillasDisponibles.length < cantidadPasajeros) {
         const nombreClase = esPrimeraClase ? 'Primera Clase' : 'Económica';
         throw new BadRequestException(
@@ -115,21 +135,18 @@ export class CompraReservaService {
         );
       }
 
-      // Seleccionar sillas aleatorias dentro de la clase correspondiente
       const sillasAleatorias = sillasDisponibles
         .sort(() => Math.random() - 0.5)
         .slice(0, cantidadPasajeros);
 
       const idsSillasAsignadas = sillasAleatorias.map((silla) => silla.id_silla);
 
-      // Marcar esas sillas como 'Reservado' en la base de datos
       await queryRunner.manager.update(
         Silla,
         { id_silla: In(idsSillasAsignadas) },
         { estado: 'Reservado' },
       );
 
-      // Crear la nueva entidad CompraReserva con sus pasajeros
       const nuevaReserva = queryRunner.manager.create(CompraReserva, {
         codigo_reserva: createCompraReservaDto.codigoReserva,
         id_usuario: createCompraReservaDto.idUsuario,
@@ -187,7 +204,20 @@ export class CompraReservaService {
       },
     });
 
-    const idsSillas = reservas
+    const ahora = new Date();
+    const reservasVigentes = reservas.filter((reserva) => {
+      if (!reserva.vuelo) return true;
+      if (String(reserva.vuelo.estado).toLowerCase() === 'realizado') return false;
+
+      const fechaRef = String(reserva.vuelo.fecha_llegada || reserva.vuelo.fecha_vuelo || '').split('T')[0];
+      const horaRef = String(reserva.vuelo.hora_llegada || reserva.vuelo.hora_vuelo || '00:00').slice(0, 5);
+      if (!fechaRef) return true;
+
+      const fechaHoraVuelo = new Date(`${fechaRef}T${horaRef}:00`);
+      return isNaN(fechaHoraVuelo.getTime()) || fechaHoraVuelo > ahora;
+    });
+
+    const idsSillas = reservasVigentes
       .flatMap((r) => r.pasajeros || [])
       .map((p: any) => p.id_silla)
       .filter((idSilla) => Boolean(idSilla));
@@ -202,7 +232,7 @@ export class CompraReservaService {
       sillasEncontradas.forEach((s) => mapaSillas.set(s.id_silla, s));
     }
 
-    return reservas.map((reserva) => this.mapReserva(reserva, mapaSillas));
+    return reservasVigentes.map((reserva) => this.mapReserva(reserva, mapaSillas));
   }
 
   async remove(id: number) {
@@ -217,7 +247,7 @@ export class CompraReservaService {
         where: { id_compra: id },
         relations: { 
           pasajeros: true,
-          vuelo: true // Necesitamos los datos del vuelo para validar el tiempo
+          vuelo: true
         },
       });
 
@@ -235,11 +265,9 @@ export class CompraReservaService {
 
       // 3. Validar el límite de tiempo (mínimo 1 hora antes del vuelo)
       if (reserva.vuelo) {
-        // Concatenar fecha y hora del vuelo para crear un objeto Date
         const fechaHoraVuelo = new Date(`${reserva.vuelo.fecha_vuelo}T${reserva.vuelo.hora_vuelo}:00`);
         const ahora = new Date();
         
-        // Calcular la diferencia en milisegundos
         const diferenciaMs = fechaHoraVuelo.getTime() - ahora.getTime();
         const horasFaltantes = diferenciaMs / (1000 * 60 * 60);
 
@@ -259,7 +287,7 @@ export class CompraReservaService {
         await queryRunner.manager.update(
           Silla,
           { id_silla: In(idsSillas) },
-          { estado: 'Disponible' } // Dejamos las sillas libres para otros usuarios
+          { estado: 'Disponible' }
         );
       }
 
@@ -271,11 +299,9 @@ export class CompraReservaService {
         });
 
         if (billetera) {
-          // Devolver el dinero
           billetera.saldo += reserva.monto_total;
           await queryRunner.manager.save(billetera);
 
-          // Registrar el reembolso en el historial
           const historial = queryRunner.manager.create(Historial, {
             info_historial: `Reembolso por cancelación de reserva ${reserva.codigo_reserva}. Saldo actual: ${billetera.saldo}`,
             fecha_transaccion: new Date(),
@@ -317,7 +343,6 @@ export class CompraReservaService {
     await queryRunner.startTransaction();
 
     try {
-      // 1. Buscar al pasajero (importando la entidad Pasajero de tu módulo correspondiente)
       const pasajero = await queryRunner.manager.findOne(Pasajero, {
         where: { 
           id_pasajero: idPasajero, 
@@ -329,18 +354,14 @@ export class CompraReservaService {
         throw new NotFoundException('No se encontró el pasajero asociado a esta reserva.');
       }
 
-      // 2. Validar que NO haya hecho Check-in
       if (pasajero.checkin_realizado) {
         throw new BadRequestException('No se puede cambiar la silla porque el pasajero ya realizó el check-in.');
       }
 
-      // 3. Validar si ya utilizó su único cambio de silla
-      // Nota: Si en tu BD lo tienes como número (0 o 1), usa "pasajero.cambios_silla >= 1"
       if (pasajero.cambios_silla === 1) {
         throw new BadRequestException('El pasajero ya utilizó su único cambio de silla permitido.');
       }
 
-      // 4. Verificar que la NUEVA silla exista y esté disponible
       const nuevaSilla = await queryRunner.manager.findOne(Silla, {
         where: { id_silla: idNuevaSilla },
       });
@@ -353,7 +374,6 @@ export class CompraReservaService {
         throw new BadRequestException('La silla seleccionada ya no está disponible.');
       }
 
-      // 5. Liberar la silla ANTERIOR del pasajero
       if (pasajero.id_silla) {
         await queryRunner.manager.update(
           Silla, 
@@ -362,16 +382,13 @@ export class CompraReservaService {
         );
       }
 
-      // 6. Ocupar la NUEVA silla
       await queryRunner.manager.update(
         Silla, 
         { id_silla: idNuevaSilla }, 
-        { estado: 'Reservado' } // o 'Asignado', dependiendo de tu CHECK de BD
+        { estado: 'Reservado' }
       );
 
-      // 7. Actualizar los datos del pasajero
       pasajero.id_silla = idNuevaSilla;
-      // Actualizamos el atributo a 1
       pasajero.cambios_silla = 1; 
 
       const pasajeroActualizado = await queryRunner.manager.save(pasajero);

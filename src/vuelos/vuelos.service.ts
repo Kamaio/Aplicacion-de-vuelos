@@ -84,7 +84,40 @@ export class VuelosService {
     }
   }
 
+  /**
+   * Actualiza automáticamente en BD a 'Realizado' todo vuelo 'Programado' cuya fecha y hora ya pasaron
+   */
+  private async sincronizarVuelosRealizados(): Promise<void> {
+    const vuelosProgramados = await this.vueloRepository.find({
+      where: { estado: 'Programado' },
+    });
+
+    const ahora = new Date();
+    const idsRealizados: number[] = [];
+
+    for (const v of vuelosProgramados) {
+      const fechaRef = String(v.fecha_llegada || v.fecha_vuelo || '').split('T')[0];
+      const horaRef = String(v.hora_llegada || v.hora_vuelo || '00:00').slice(0, 5);
+      if (!fechaRef) continue;
+
+      const fechaHoraVuelo = new Date(`${fechaRef}T${horaRef}:00`);
+      if (!isNaN(fechaHoraVuelo.getTime()) && fechaHoraVuelo <= ahora) {
+        idsRealizados.push(v.id_vuelo);
+      }
+    }
+
+    if (idsRealizados.length > 0) {
+      await this.vueloRepository
+        .createQueryBuilder()
+        .update(Vuelo)
+        .set({ estado: 'Realizado' })
+        .whereInIds(idsRealizados)
+        .execute();
+    }
+  }
+
   async findAll() {
+    await this.sincronizarVuelosRealizados();
     const vuelos = await this.vueloRepository.find();
     const mapaConteos = await this.obtenerMapaConteoReservas();
 
@@ -94,6 +127,7 @@ export class VuelosService {
   }
 
   async findProgramados() {
+    await this.sincronizarVuelosRealizados();
     const vuelosProgramados = await this.vueloRepository.find({
       where: { estado: 'Programado' },
     });
@@ -105,6 +139,7 @@ export class VuelosService {
   }
 
   async findParametrizada(busquedaParametrizadaDto: BusquedaParametrizadaDto) {
+    await this.sincronizarVuelosRealizados();
     const { origen, destino, fecha, precioMaximo } = busquedaParametrizadaDto;
 
     const query = this.vueloRepository.createQueryBuilder('vuelo').where('vuelo.estado = :estado', { estado: 'Programado' });
@@ -134,6 +169,7 @@ export class VuelosService {
   }
 
   async findOne(id: number) {
+    await this.sincronizarVuelosRealizados();
     const vuelo = await this.vueloRepository.findOne({
       where: { id_vuelo: id }
     });
@@ -199,7 +235,7 @@ export class VuelosService {
         if (reserva.estado === 'Pagado') {
           const billetera = await queryRunner.manager.findOne(Billetera, {
             where: { id_usuario: reserva.id_usuario },
-            lock: { mode: 'pessimistic_write' } // Bloquear para evitar condiciones de carrera
+            lock: { mode: 'pessimistic_write' }
           });
 
           if (billetera) {
@@ -245,11 +281,9 @@ export class VuelosService {
       };
 
     } catch (error) {
-      // Si algo falla (ej. error de base de datos), revertimos todo para no descontar dinero por error
       await queryRunner.rollbackTransaction();
       throw error;
     } finally {
-      // Liberar el queryRunner
       await queryRunner.release();
     }
   }
