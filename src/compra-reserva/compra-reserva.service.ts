@@ -21,7 +21,88 @@ export class CompraReservaService {
     private readonly dataSource: DataSource,
   ) {}
 
+  /**
+   * Calcula la fecha límite de pago (fecha_limite_pago o fecha_reserva + 24 horas)
+   */
+  private obtenerFechaLimiteMs(reserva: CompraReserva): number {
+    if (reserva.fecha_limite_pago) {
+      const limiteMs = new Date(reserva.fecha_limite_pago).getTime();
+      if (!isNaN(limiteMs)) return limiteMs;
+    }
+    if (reserva.fecha_reserva) {
+      const reservaMs = new Date(reserva.fecha_reserva).getTime();
+      if (!isNaN(reservaMs)) return reservaMs + 24 * 60 * 60 * 1000;
+    }
+    return NaN;
+  }
+
+  private estaReservaExpirada(reserva: CompraReserva, ahoraMs: number = Date.now()): boolean {
+    if (String(reserva.estado || '').toUpperCase() !== 'PENDIENTE') return false;
+    const limiteMs = this.obtenerFechaLimiteMs(reserva);
+    return !isNaN(limiteMs) && limiteMs <= ahoraMs;
+  }
+
+  /**
+   * Elimina físicamente las reservas 'Pendiente' expiradas (>24h), elimina sus pasajeros y libera sus sillas
+   */
+  async limpiarReservasExpiradas(idUsuario?: number): Promise<number[]> {
+    const whereClause: any = { estado: 'Pendiente' };
+    if (idUsuario) {
+      whereClause.id_usuario = idUsuario;
+    }
+
+    const pendientes = await this.compraReservaRepository.find({
+      where: whereClause,
+      relations: { pasajeros: true },
+    });
+
+    const ahoraMs = Date.now();
+    const expiradas = pendientes.filter((r) => this.estaReservaExpirada(r, ahoraMs));
+
+    if (expiradas.length === 0) return [];
+
+    const idsEliminados: number[] = [];
+
+    for (const reservaExp of expiradas) {
+      const queryRunner = this.dataSource.createQueryRunner();
+      await queryRunner.connect();
+      await queryRunner.startTransaction();
+
+      try {
+        const idsSillas = (reservaExp.pasajeros || [])
+          .map((p) => p.id_silla)
+          .filter((idSilla) => Boolean(idSilla));
+
+        if (idsSillas.length > 0) {
+          await queryRunner.manager.update(
+            Silla,
+            { id_silla: In(idsSillas) },
+            { estado: 'Disponible' },
+          );
+        }
+
+        if (reservaExp.pasajeros && reservaExp.pasajeros.length > 0) {
+          await queryRunner.manager.remove(reservaExp.pasajeros);
+        }
+
+        await queryRunner.manager.remove(reservaExp);
+        await queryRunner.commitTransaction();
+        idsEliminados.push(reservaExp.id_compra);
+      } catch (err) {
+        await queryRunner.rollbackTransaction();
+        console.error(`Error al limpiar reserva expirada ${reservaExp.codigo_reserva}:`, err);
+      } finally {
+        await queryRunner.release();
+      }
+    }
+
+    return idsEliminados;
+  }
+
   async create(createCompraReservaDto: CreateCompraReservaDto) {
+    // Limpiar primero reservas expiradas del usuario para liberar sus sillas si aplica
+    await this.limpiarReservasExpiradas(createCompraReservaDto.idUsuario);
+
     const queryRunner = this.dataSource.createQueryRunner();
 
     await queryRunner.connect();
@@ -60,6 +141,7 @@ export class CompraReservaService {
           id_vuelo: createCompraReservaDto.idVuelo,
           id_usuario: createCompraReservaDto.idUsuario,
         },
+        relations: { pasajeros: true },
       });
 
       // CASO A: YA EXISTE UNA RESERVA/COMPRA
@@ -79,6 +161,12 @@ export class CompraReservaService {
           reservaExistente.estado === 'Pendiente' &&
           createCompraReservaDto.estado === 'Pagado'
         ) {
+          if (this.estaReservaExpirada(reservaExistente)) {
+            throw new BadRequestException(
+              `La reserva ${reservaExistente.codigo_reserva} superó las 24 horas y expiró automáticamente.`,
+            );
+          }
+
           reservaExistente.estado = 'Pagado';
           reservaExistente.fecha_pago =
             createCompraReservaDto.fechaPago ?? new Date();
@@ -147,14 +235,24 @@ export class CompraReservaService {
         { estado: 'Reservado' },
       );
 
+      const fechaReservaFinal = createCompraReservaDto.fechaReserva
+        ? new Date(createCompraReservaDto.fechaReserva)
+        : new Date();
+
+      const fechaLimiteFinal =
+        createCompraReservaDto.estado === 'Pendiente'
+          ? (createCompraReservaDto.fechaLimitePago ??
+            new Date(fechaReservaFinal.getTime() + 24 * 60 * 60 * 1000))
+          : null;
+
       const nuevaReserva = queryRunner.manager.create(CompraReserva, {
         codigo_reserva: createCompraReservaDto.codigoReserva,
         id_usuario: createCompraReservaDto.idUsuario,
         monto_total: createCompraReservaDto.montoTotal,
         estado: createCompraReservaDto.estado,
         metodo_pago: createCompraReservaDto.metodoPago,
-        fecha_reserva: createCompraReservaDto.fechaReserva,
-        fecha_limite_pago: createCompraReservaDto.fechaLimitePago ?? null,
+        fecha_reserva: fechaReservaFinal,
+        fecha_limite_pago: fechaLimiteFinal,
         id_vuelo: createCompraReservaDto.idVuelo,
         fecha_pago:
           createCompraReservaDto.fechaPago ??
@@ -196,6 +294,10 @@ export class CompraReservaService {
   }
 
   async findOne(id: number) {
+    // 1. Eliminar automáticamente cualquier reserva pendiente del usuario que haya superado las 24 horas
+    await this.limpiarReservasExpiradas(id);
+
+    // 2. Consultar las reservas restantes
     const reservas = await this.compraReservaRepository.find({
       where: { id_usuario: id },
       relations: {
@@ -206,6 +308,7 @@ export class CompraReservaService {
 
     const ahora = new Date();
     const reservasVigentes = reservas.filter((reserva) => {
+      if (this.estaReservaExpirada(reserva, ahora.getTime())) return false;
       if (!reserva.vuelo) return true;
       if (String(reserva.vuelo.estado).toLowerCase() === 'realizado') return false;
 
@@ -242,7 +345,6 @@ export class CompraReservaService {
     await queryRunner.startTransaction();
 
     try {
-      // 1. Buscar la reserva con sus pasajeros y el vuelo asociado
       const reserva = await queryRunner.manager.findOne(CompraReserva, {
         where: { id_compra: id },
         relations: { 
@@ -255,7 +357,6 @@ export class CompraReservaService {
         throw new NotFoundException(`La reserva con ID ${id} no existe.`);
       }
 
-      // 2. Validar que ningún pasajero haya realizado el check-in
       const pasajerosConCheckin = reserva.pasajeros?.filter(p => p.checkin_realizado);
       if (pasajerosConCheckin && pasajerosConCheckin.length > 0) {
         throw new BadRequestException(
@@ -263,7 +364,6 @@ export class CompraReservaService {
         );
       }
 
-      // 3. Validar el límite de tiempo (mínimo 1 hora antes del vuelo)
       if (reserva.vuelo) {
         const fechaHoraVuelo = new Date(`${reserva.vuelo.fecha_vuelo}T${reserva.vuelo.hora_vuelo}:00`);
         const ahora = new Date();
@@ -278,7 +378,6 @@ export class CompraReservaService {
         }
       }
 
-      // 4. Liberar las sillas ocupadas por los pasajeros
       const idsSillas = reserva.pasajeros
         ?.map(p => p.id_silla)
         .filter(id => Boolean(id));
@@ -291,7 +390,6 @@ export class CompraReservaService {
         );
       }
 
-      // 5. Procesar el reembolso SOLO si el estado es 'Pagado'
       if (reserva.estado === 'Pagado') {
         const billetera = await queryRunner.manager.findOne(Billetera, {
           where: { id_usuario: reserva.id_usuario },
@@ -312,12 +410,10 @@ export class CompraReservaService {
         }
       }
 
-      // 6. Eliminar los pasajeros asociados a la reserva
       if (reserva.pasajeros && reserva.pasajeros.length > 0) {
         await queryRunner.manager.remove(reserva.pasajeros);
       }
 
-      // 7. Eliminar físicamente la reserva
       await queryRunner.manager.remove(reserva);
 
       await queryRunner.commitTransaction();
