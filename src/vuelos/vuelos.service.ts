@@ -85,8 +85,50 @@ export class VuelosService {
   }
 
   /**
-   * Actualiza automáticamente en BD a 'Realizado' todo vuelo 'Programado' cuya fecha y hora ya pasaron
+   * Devuelve todas las sillas reales de un vuelo desde la tabla 'sillas' ordenadas correlativamente
    */
+  async findSillasByVuelo(idVuelo: number) {
+  const vuelo = await this.vueloRepository.findOne({ where: { id_vuelo: idVuelo } });
+  if (!vuelo) {
+    throw new NotFoundException(`Vuelo con id ${idVuelo} no encontrado`);
+  }
+
+  // Sincronizar sillas huérfanas de este vuelo que figuren 'Reservado' sin pasajero asociado
+  await this.dataSource.query(
+    `UPDATE sillas
+     SET estado = 'Disponible'
+     WHERE id_vuelo = $1
+       AND estado = 'Reservado'
+       AND id_silla NOT IN (
+         SELECT DISTINCT id_silla FROM pasajero WHERE id_silla IS NOT NULL
+       )`,
+    [idVuelo]
+  );
+
+  const sillas = await this.sillaRepository.find({
+    where: { id_vuelo: idVuelo },
+    order: { id_silla: 'ASC' },
+  });
+
+  const limitePrimera = (vuelo.capacidad_total || 150) > 150 ? 50 : 25;
+
+  return sillas.map((s, idx) => {
+    const correlativo = this.obtenerNumeroCorrelativoSilla(s.numero_silla) || (idx + 1);
+    const claseReal = correlativo <= limitePrimera ? 'Primera' : 'Económica';
+
+    return {
+      id_silla: s.id_silla,
+      idSilla: s.id_silla,
+      id_vuelo: s.id_vuelo,
+      idVuelo: s.id_vuelo,
+      numero_silla: s.numero_silla,
+      numeroSilla: s.numero_silla,
+      clase: claseReal,
+      estado: s.estado,
+    };
+  });
+}
+
   private async sincronizarVuelosRealizados(): Promise<void> {
     const vuelosProgramados = await this.vueloRepository.find({
       where: { estado: 'Programado' },
@@ -208,7 +250,6 @@ export class VuelosService {
     await queryRunner.startTransaction();
 
     try {
-      // 1. Buscar el vuelo
       const vuelo = await queryRunner.manager.findOne(Vuelo, { 
         where: { id_vuelo: id } 
       });
@@ -217,21 +258,16 @@ export class VuelosService {
         throw new NotFoundException(`Vuelo con id ${id} no existe`);
       }
 
-      // No se puede cancelar si ya se realizó
       if (vuelo.estado === 'Realizado') {
         throw new BadRequestException(`No se puede eliminar un vuelo que ya fue realizado`);
       }
 
-      // 2. Buscar todas las reservas vinculadas a este vuelo (con sus pasajeros)
       const reservas = await queryRunner.manager.find(CompraReserva, {
         where: { id_vuelo: id },
         relations: { pasajeros: true },
       });
 
-      // 3. Procesar las reservas: Reembolsos
       for (const reserva of reservas) {
-
-        // Si la reserva ya fue PAGADA, devolvemos el dinero a la billetera
         if (reserva.estado === 'Pagado') {
           const billetera = await queryRunner.manager.findOne(Billetera, {
             where: { id_usuario: reserva.id_usuario },
@@ -242,7 +278,6 @@ export class VuelosService {
             billetera.saldo += reserva.monto_total;
             await queryRunner.manager.save(billetera);
 
-            // Registrar el reembolso en el historial
             const historial = queryRunner.manager.create(Historial, {
               info_historial: `Reembolso por cancelación de vuelo ${vuelo.codigo_vuelo} (Código Reserva: ${reserva.codigo_reserva}). Saldo actual: ${billetera.saldo}`,
               fecha_transaccion: new Date(),
@@ -254,26 +289,21 @@ export class VuelosService {
         }
       }
 
-      // 4. Extraer y eliminar físicamente a todos los pasajeros
       const pasajerosTotales = reservas.flatMap((r) => r.pasajeros || []);
       if (pasajerosTotales.length > 0) {
         await queryRunner.manager.remove(pasajerosTotales);
       }
 
-      // 5. Eliminar físicamente las reservas (tanto Pagadas como Pendientes)
       if (reservas.length > 0) {
         await queryRunner.manager.remove(reservas);
       }
 
-      // 6. Eliminar físicamente todas las sillas del vuelo
       await queryRunner.manager.delete(Silla, { id_vuelo: id });
 
-      // 7. Actualizar el estado del vuelo a 'Cancelado' y sus reservas a 0
       vuelo.estado = 'Cancelado';
       vuelo.reservas_total = 0;
       await queryRunner.manager.save(vuelo);
 
-      // Confirmar todos los cambios
       await queryRunner.commitTransaction();
 
       return { 
@@ -363,16 +393,30 @@ export class VuelosService {
     };
   }
 
+  private obtenerNumeroCorrelativoSilla(codigoSilla: string): number {
+    const limpio = String(codigoSilla).trim().toUpperCase();
+    const match = limpio.match(/^(\d+)([A-F])$/);
+    if (match) {
+      const fila = parseInt(match[1], 10);
+      const letras = ['A', 'B', 'C', 'D', 'E', 'F'];
+      const posicionLetra = letras.indexOf(match[2]) + 1;
+      return (fila - 1) * 6 + posicionLetra;
+    }
+    return parseInt(limpio, 10) || 0;
+  }
+
   private generarEstructuraSillas(capacidadTotal: number) {
     const letras = ['A', 'B', 'C', 'D', 'E', 'F'];
     const sillasGeneradas = [];
+    const limitePrimeraClase = capacidadTotal > 150 ? 50 : 25;
 
     let fila = 1;
     let letraIndex = 0;
 
     for (let i = 0; i < capacidadTotal; i++) {
+      const correlativo = i + 1;
       const numeroSilla = `${fila}${letras[letraIndex]}`;
-      const clase = fila <= 2 ? 'Primera' : 'Económica';
+      const clase = correlativo <= limitePrimeraClase ? 'Primera' : 'Económica';
 
       sillasGeneradas.push({
         numero_silla: numeroSilla,

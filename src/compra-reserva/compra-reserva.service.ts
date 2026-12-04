@@ -470,10 +470,41 @@ export class CompraReservaService {
         throw new BadRequestException('La silla seleccionada ya no está disponible.');
       }
 
+      // Validar que la nueva silla sea del mismo vuelo y de la misma clase que la silla actual
       if (pasajero.id_silla) {
+        const idSillaActual = Number(pasajero.id_silla);
+        const sillaActual = await queryRunner.manager.findOne(Silla, {
+          where: { id_silla: idSillaActual },
+        });
+
+        if (sillaActual) {
+          if (sillaActual.id_vuelo !== nuevaSilla.id_vuelo) {
+            throw new BadRequestException('La silla seleccionada no pertenece a este vuelo.');
+          }
+
+          const totalSillasVuelo = await queryRunner.manager.count(Silla, {
+            where: { id_vuelo: sillaActual.id_vuelo },
+          });
+          const limitePrimera = totalSillasVuelo > 150 ? 50 : 25;
+
+          const corrActual = this.obtenerNumeroCorrelativoSilla(sillaActual.numero_silla);
+          const corrNueva = this.obtenerNumeroCorrelativoSilla(nuevaSilla.numero_silla);
+
+          const actualEsPrimera = corrActual >= 1 && corrActual <= limitePrimera;
+          const nuevaEsPrimera = corrNueva >= 1 && corrNueva <= limitePrimera;
+
+          if (actualEsPrimera !== nuevaEsPrimera) {
+            throw new BadRequestException(
+              actualEsPrimera
+                ? 'Este pasajero tiene tiquete de Primera Clase; no puede elegir una silla de Clase Económica.'
+                : 'Este pasajero tiene tiquete de Clase Económica; no puede elegir una silla de Primera Clase.'
+            );
+          }
+        }
+
         await queryRunner.manager.update(
           Silla, 
-          { id_silla: pasajero.id_silla }, 
+          { id_silla: idSillaActual }, 
           { estado: 'Disponible' }
         );
       }

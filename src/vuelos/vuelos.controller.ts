@@ -30,6 +30,11 @@ export class VuelosController {
     return this.vuelosService.findParametrizada(busquedaParametrizadaDto);
   }
 
+  @Get(':id/sillas')
+  findSillasByVuelo(@Param('id') id: string) {
+    return this.vuelosService.findSillasByVuelo(+id);
+  }
+
   @Get(':id')
   findOne(@Param('id') id: string) {
     return this.vuelosService.findOne(+id);

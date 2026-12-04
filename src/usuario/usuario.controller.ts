@@ -23,7 +23,7 @@ export class UsuarioController {
   @Get()
   findAll(@Req() req: any) {
     if (req.user.rol == 'CLIENTE') {
-      throw new ForbiddenException("Se requiere ser administrador para revisar el listado de usuarios")
+      throw new ForbiddenException("Se requiere ser administrador para revisar el listado de usuarios");
     }
 
     return this.usuarioService.findAll();
@@ -39,13 +39,16 @@ export class UsuarioController {
     return this.usuarioService.findAdministradores();
   }
 
+  @Get('documento/:dni')
+  findByDocumento(@Param('dni') dni: string) {
+    return this.usuarioService.findByDocumento(dni);
+  }
+
   @UseGuards(AuthGuard('jwt'))
   @Get(':id')
   findOne(@Param('id') id: number, @Req() req: any) {
-
-    if (req.user.rol == 'CLIENTE' && req.user.id_usuario != id 
-    ) {
-      throw new ForbiddenException("Se requiere ser administrador para revisar el listado de usuarios")
+    if (req.user.rol == 'CLIENTE' && req.user.id_usuario != id) {
+      throw new ForbiddenException("Se requiere ser administrador para revisar el listado de usuarios");
     }
 
     return this.usuarioService.findOne(+id);
@@ -60,10 +63,9 @@ export class UsuarioController {
   @UseGuards(AuthGuard('jwt'))
   @Delete(':id')
   remove(@Param('id') id: number, @Req() req: any) {
-
     const rolesPermitidos = ['ADMIN', 'ROOT'];
     if (!rolesPermitidos.includes(req.user.rol)) {
-      throw new ForbiddenException("No se tiene el rol adecuado para eliminar usuarios")
+      throw new ForbiddenException("No se tiene el rol adecuado para eliminar usuarios");
     }
 
     return this.usuarioService.remove(+id);

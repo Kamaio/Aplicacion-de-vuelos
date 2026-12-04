@@ -52,7 +52,6 @@ export class UsuarioService {
       });
       const informacionGuardada = await queryRunner.manager.save(nuevaInformacionPerfil);
 
-      // billetera creada automaticamente
       const nuevaBilletera = queryRunner.manager.create(Billetera, {
         id_usuario: usuarioGuardado.id_usuario,
         saldo: 0,
@@ -144,7 +143,107 @@ export class UsuarioService {
       relations: { informacionPerfil: true }
     });
 
-    return usuario ? this.mapUsuario(usuario) : null;
+    if (!usuario) return null;
+
+    const mapeado = this.mapUsuario(usuario);
+    const historialPasajero = mapeado.cc
+      ? await this.buscarUltimoRegistroPasajero(String(mapeado.cc))
+      : null;
+
+    return {
+      ...mapeado,
+      telefono: historialPasajero?.telefono || '',
+      nombreContacto: historialPasajero?.nombreContacto || '',
+      telefonoContacto: historialPasajero?.telefonoContacto || ''
+    };
+  }
+
+  /**
+   * Busca datos básicos de un usuario o pasajero previo por su documento (CC / DNI)
+   * para autorellenar formularios de reserva/compra.
+   */
+  async findByDocumento(dni: string) {
+    const docLimpio = String(dni || '').trim();
+    if (!/^\d{6,12}$/.test(docLimpio)) {
+      return null;
+    }
+
+    const perfilRepo = this.dataSource.getRepository(InformacionPerfil);
+    const perfil = await perfilRepo.findOne({
+      where: { dni: Number(docLimpio) as any },
+      relations: { usuario: true },
+    });
+
+    const historialPasajero = await this.buscarUltimoRegistroPasajero(docLimpio);
+
+    if (perfil && perfil.usuario && perfil.usuario.activo) {
+      const fechaNac = perfil.fecha_nacimiento
+        ? String(perfil.fecha_nacimiento).split('T')[0]
+        : '';
+
+      return {
+        encontrado: true,
+        origen: 'USUARIO_REGISTRADO',
+        cc: perfil.dni,
+        nombres: perfil.nombres || '',
+        apellidos: perfil.apellidos || '',
+        nombreCompleto: `${perfil.nombres || ''} ${perfil.apellidos || ''}`.trim(),
+        fechaNacimiento: fechaNac,
+        genero: perfil.genero || '',
+        email: perfil.usuario.correo || historialPasajero?.email || '',
+        telefono: historialPasajero?.telefono || '',
+        nombreContacto: historialPasajero?.nombreContacto || '',
+        telefonoContacto: historialPasajero?.telefonoContacto || '',
+      };
+    }
+
+    if (historialPasajero) {
+      return {
+        encontrado: true,
+        origen: 'HISTORIAL_PASAJERO',
+        cc: docLimpio,
+        nombreCompleto: historialPasajero.nombreCompleto || '',
+        fechaNacimiento: historialPasajero.fechaNacimiento || '',
+        genero: historialPasajero.genero || '',
+        email: historialPasajero.email || '',
+        telefono: historialPasajero.telefono || '',
+        nombreContacto: historialPasajero.nombreContacto || '',
+        telefonoContacto: historialPasajero.telefonoContacto || '',
+      };
+    }
+
+    return { encontrado: false };
+  }
+
+  private async buscarUltimoRegistroPasajero(dni: string) {
+    try {
+      const metadata = this.dataSource.entityMetadatas.find(
+        (m) => m.name === 'Pasajero' || m.tableName === 'pasajero'
+      );
+      if (!metadata) return null;
+
+      const fila = await this.dataSource
+        .createQueryBuilder()
+        .select('p.*')
+        .from(metadata.tableName, 'p')
+        .where('CAST(p.dni AS TEXT) = :dni', { dni })
+        .orderBy('p.id_pasajero', 'DESC')
+        .getRawOne();
+
+      if (!fila) return null;
+
+      return {
+        nombreCompleto: fila.nombre || '',
+        fechaNacimiento: fila.fecha_nacimiento ? String(fila.fecha_nacimiento).split('T')[0] : '',
+        genero: fila.genero || '',
+        telefono: fila.telefono || '',
+        email: fila.correo || '',
+        nombreContacto: fila.nombre_contacto || '',
+        telefonoContacto: fila.telefono_contacto || '',
+      };
+    } catch {
+      return null;
+    }
   }
 
   async update(id: number, updateUsuarioDto: UpdateUsuarioDto) {
