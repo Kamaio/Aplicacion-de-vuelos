@@ -19,27 +19,25 @@ export class UsuarioService {
     private readonly dataSource: DataSource 
   ) {}
 
-
   async create(createUsuarioCompletoDto: CreateUsuarioCompletoDto) {
     const queryRunner = this.dataSource.createQueryRunner();
 
     await queryRunner.connect();
     await queryRunner.startTransaction();
 
-    try{
+    try {
       const saltRounds = 10;
       const contrasenaHasheada = await bcrypt.hash(createUsuarioCompletoDto.password, saltRounds);
 
       const nuevoUsuario = queryRunner.manager.create(Usuario, {
-
         usuario: createUsuarioCompletoDto.usuario,
         contrasena: contrasenaHasheada,
         correo: createUsuarioCompletoDto.email,
         rol: createUsuarioCompletoDto.rol,
-        activo: true
-      })
+        activo: true,
+        suscrito_noticias: Boolean(createUsuarioCompletoDto.suscritoNoticias),
+      });
       const usuarioGuardado = await queryRunner.manager.save(nuevoUsuario);
-
 
       const nuevaInformacionPerfil = queryRunner.manager.create(InformacionPerfil, {
         usuario: usuarioGuardado,
@@ -51,10 +49,10 @@ export class UsuarioService {
         direccion_facturacion: createUsuarioCompletoDto.direccionFacturacion,
         genero: createUsuarioCompletoDto.genero,
         foto_url: createUsuarioCompletoDto.imagenUrl
-      })
+      });
       const informacionGuardada = await queryRunner.manager.save(nuevaInformacionPerfil);
 
-      //billetera creada automaticamente
+      // billetera creada automaticamente
       const nuevaBilletera = queryRunner.manager.create(Billetera, {
         id_usuario: usuarioGuardado.id_usuario,
         saldo: 0,
@@ -63,18 +61,18 @@ export class UsuarioService {
 
       await queryRunner.commitTransaction();
 
+      usuarioGuardado.informacionPerfil = informacionGuardada;
+
       return {
         message: 'Usuario creado exitosamente',
         usuario: this.mapUsuario(usuarioGuardado),
         informacionPerfil: informacionGuardada,
-        billetera: billeteraGuardada //pa que la muestre cuando cree los nuevos usuarios que incluyan esta vaina si sabe
-      }
-    }
-    catch (error) {
+        billetera: billeteraGuardada
+      };
+    } catch (error) {
       await queryRunner.rollbackTransaction();
       throw error;
-    }
-    finally{
+    } finally {
       await queryRunner.release();
     }
   }
@@ -85,47 +83,39 @@ export class UsuarioService {
     await queryRunner.connect();
     await queryRunner.startTransaction();
 
-    try{
+    try {
       const saltRounds = 10;
       const contrasenaHasheada = await bcrypt.hash(createAdminDto.password, saltRounds);
 
       const nuevoUsuario = queryRunner.manager.create(Usuario, {
-
         usuario: createAdminDto.usuario,
         contrasena: contrasenaHasheada,
         correo: createAdminDto.email,
         rol: createAdminDto.rol,
-        activo: true
-      })
+        activo: true,
+        suscrito_noticias: false,
+      });
       const usuarioGuardado = await queryRunner.manager.save(nuevoUsuario);
-
 
       const nuevaInformacionPerfil = queryRunner.manager.create(InformacionPerfil, {
         usuario: usuarioGuardado,
         dni: createAdminDto.cc,
-        //nombres: createAdminDto.nombres,
-        //apellidos: createAdminDto.apellidos,
-        //fecha_nacimiento: createAdminDto.fechaNacimiento,
-        //lugar_nacimiento: createAdminDto.lugarNacimiento,
-        //direccion_facturacion: createAdminDto.direccionFacturacion,
-        //genero: createAdminDto.genero,
-        //foto_url: createAdminDto.imagenUrl
-      })
+      });
       const informacionGuardada = await queryRunner.manager.save(nuevaInformacionPerfil);
 
       await queryRunner.commitTransaction();
+
+      usuarioGuardado.informacionPerfil = informacionGuardada;
 
       return {
         message: 'Usuario creado exitosamente',
         usuario: this.mapUsuario(usuarioGuardado),
         informacionPerfil: informacionGuardada
-      }
-    }
-    catch (error) {
+      };
+    } catch (error) {
       await queryRunner.rollbackTransaction();
       throw error;
-    }
-    finally{
+    } finally {
       await queryRunner.release();
     }
   }
@@ -140,7 +130,6 @@ export class UsuarioService {
   }
 
   async findAdministradores() {
-    console.log("Buscando administradores activos...");
     const administradores = await this.usuarioRepository.find({
       where: { rol: 'ADMIN', activo: true },
       relations: { informacionPerfil: true }
@@ -165,13 +154,15 @@ export class UsuarioService {
     });
 
     if (!usuario) {
-      throw new NotFoundException("Usuario con id ${id} no encontrado");
+      throw new NotFoundException(`Usuario con id ${id} no encontrado`);
     }
 
-    // 1. Actualizar campos de la entidad principal 'Usuario'
     if (updateUsuarioDto.usuario !== undefined) usuario.usuario = updateUsuarioDto.usuario;
     if (updateUsuarioDto.email !== undefined) usuario.correo = updateUsuarioDto.email;
     if (updateUsuarioDto.rol !== undefined) usuario.rol = updateUsuarioDto.rol;
+    if (updateUsuarioDto.suscritoNoticias !== undefined) {
+      usuario.suscrito_noticias = Boolean(updateUsuarioDto.suscritoNoticias);
+    }
     
     if (updateUsuarioDto.password !== undefined && updateUsuarioDto.password.trim() !== '') {
       const saltRounds = 10;
@@ -201,7 +192,7 @@ export class UsuarioService {
   }
 
   async remove(id: number) {
-    const usuario = await this.usuarioRepository.findOne({where: {id_usuario: id, activo: true}}); //seria medio marica eliminar un usuario que ya esta eliminado pero pues ahi se lo puse
+    const usuario = await this.usuarioRepository.findOne({where: {id_usuario: id, activo: true}});
     if (!usuario) {
       throw new NotFoundException(`Usuario con id ${id} no encontrado`);
     }
@@ -219,6 +210,8 @@ export class UsuarioService {
       usuario: usuario.usuario,
       email: usuario.correo,
       rol: usuario.rol,
+      suscritoNoticias: Boolean(usuario.suscrito_noticias),
+      suscrito_noticias: Boolean(usuario.suscrito_noticias),
       cc: perfil?.dni,
       nombres: perfil?.nombres,
       apellidos: perfil?.apellidos,

@@ -22,6 +22,9 @@ export class Usuario {
     @Column({default: true})
     activo: boolean = true;
 
+    @Column({default: false})
+    suscrito_noticias: boolean = false;
+
     @OneToOne(() => InformacionPerfil, informacionPerfil => informacionPerfil.usuario, {cascade: true})
     informacionPerfil: InformacionPerfil;
 }

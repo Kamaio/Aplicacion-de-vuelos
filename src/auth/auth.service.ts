@@ -20,8 +20,7 @@ export class AuthService {
 
         let usuario = await this.usuarioRepository.findOne({ where: { correo: email, activo: true }, relations: { informacionPerfil: true } });
         if (!usuario) { 
-            //si no se encuentra el usuario por correo, intentar buscarlo por nombre de usuario
-            usuario = await this.usuarioRepository.findOne({ where: { usuario: email }, relations: { informacionPerfil: true } });
+            usuario = await this.usuarioRepository.findOne({ where: { usuario: email, activo: true }, relations: { informacionPerfil: true } });
 
             if (!usuario) {
                 console.error(`Usuario ${email} no encontrado o inactivo.`);
@@ -31,24 +30,23 @@ export class AuthService {
 
         const contrasenaValida = await bcrypt.compare(contrasena, usuario.contrasena);
         if (!contrasenaValida) { 
-            console.error(`Contraseña incorrecta para el usuario con correo ${email} (${contrasena} y ${usuario.contrasena}).`);
-            throw new UnauthorizedException('Contraseña incorrecta'); }
+            console.error(`Contraseña incorrecta para el usuario con correo ${email}.`);
+            throw new UnauthorizedException('Contraseña incorrecta');
+        }
 
         const payLoad = { sub: usuario.id_usuario, correo: usuario.correo, rol: usuario.rol };
 
         return {
             access_token: this.jwtService.sign(payLoad),
-
             usuario: {
                 id_usuario: usuario.id_usuario,
+                usuario: usuario.usuario,
                 email: usuario.correo,
                 rol: usuario.rol,
-                nombres: usuario.informacionPerfil?.nombres || usuario.usuario, //Cambios para poder ver en navbar nombres
+                nombres: usuario.informacionPerfil?.nombres || usuario.usuario,
+                suscritoNoticias: Boolean(usuario.suscrito_noticias),
+                suscrito_noticias: Boolean(usuario.suscrito_noticias),
             }
         };
-        
-
     }
-
-
 }
