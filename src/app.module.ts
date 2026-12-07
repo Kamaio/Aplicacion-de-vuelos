@@ -6,6 +6,7 @@ import { AuthModule } from './auth/auth.module';
 import { VuelosModule } from './vuelos/vuelos.module';
 import { BilleteraModule } from './billetera/billetera.module';
 import { CompraReservaModule } from './compra-reserva/compra-reserva.module';
+import { SoporteModule } from './soporte/soporte.module';
 
 
 @Module({
@@ -40,6 +41,8 @@ import { CompraReservaModule } from './compra-reserva/compra-reserva.module';
     BilleteraModule,
 
     CompraReservaModule,
+
+    SoporteModule,
 
 
     
