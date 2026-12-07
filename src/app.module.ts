@@ -21,7 +21,7 @@ import { SoporteModule } from './soporte/soporte.module';
     TypeOrmModule.forRoot({
       type: 'postgres',
       host: process.env.DB_HOST,
-      port: parseInt(process.env.DB_PORT ?? '5432'), //esto tecnicamente es estupido porque entonces es mas facil solo poner 5432 pero ni modo
+      port: parseInt(process.env.DB_PORT ?? '6543'), //esto tecnicamente es estupido porque entonces es mas facil solo poner 5432 pero ni modo
       username: process.env.DB_USERNAME,
       password: process.env.DB_PASSWORD,
       database: process.env.DB_NAME,
@@ -43,9 +43,6 @@ import { SoporteModule } from './soporte/soporte.module';
     CompraReservaModule,
 
     SoporteModule,
-
-
-    
   ],
 
 
